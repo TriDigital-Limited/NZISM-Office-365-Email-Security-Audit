@@ -16,8 +16,42 @@ Outputs, written to `-OutputDir`:
 - Windows PowerShell 5.1, or PowerShell 7+ on Windows, Linux or macOS. Python is not needed.
 - Outbound HTTPS to `cloudflare-dns.com` (with `dns.google` as the fallback). DNS is queried over HTTPS, so locked-down DNS does not matter.
 - Optional: outbound TCP 25 for the live STARTTLS test. If port 25 is blocked, the result is recorded as INFO, not as a failure.
-- Internal audit only: the `ExchangeOnlineManagement` module (`Install-Module ExchangeOnlineManagement -Scope CurrentUser`) and a read-only role. Least privilege is **Global Reader**, or **Security Reader** plus **View-Only Organization Management** / **View-Only Recipients**.
+- Internal audit only: the `ExchangeOnlineManagement` module (`Install-Module ExchangeOnlineManagement -Scope CurrentUser`) and the Entra/Exchange permissions described below.
 - PDF: Microsoft Edge (already on Windows 10/11), Google Chrome or Chromium, WeasyPrint, or wkhtmltopdf. The script finds the first one available.
+
+## Entra roles and Exchange permissions
+
+The internal audit signs in interactively with `Connect-ExchangeOnline` and runs read-only
+Exchange Online PowerShell `Get-*` cmdlets. It does not use Microsoft Graph, an app
+registration, application permissions, or a client secret/certificate. The account must be
+licensed and allowed to use Exchange Online PowerShell in the tenant.
+
+Assign the account one of these permission sets before running the internal audit:
+
+| Permission set | Use when | Coverage |
+|---|---|---|
+| **Global Reader** (Microsoft Entra built-in role) | Recommended simple baseline | Read-only access across Microsoft 365, including the Exchange and security configuration exposed to this assessment. It cannot make changes. |
+| **Security Reader** (Microsoft Entra built-in role) **plus** Exchange Online **View-Only Organization Management** | Preferred when the account should be limited to security and Exchange configuration | Read-only Defender/security information and the organisation-wide Exchange configuration used by the assessment. |
+| **Security Reader** **plus** Exchange Online **View-Only Organization Management** and **View-Only Recipients** | Required for the optional mailbox protocol scan | Includes the previous set and read access to mailbox recipient properties used by `Get-CASMailbox`. |
+
+The standard assessment does not enumerate mailbox settings. Add
+`-IncludeMailboxProtocolScan` only when that check is approved; it reads SMTP AUTH, POP,
+IMAP and ActiveSync settings for up to 5,000 mailboxes by default. It does not read message
+content or mailbox data. Use `-MailboxProtocolScanLimit` to reduce the scope.
+
+### Important permission notes
+
+- **Global Administrator is not required.** Do not use it just to run this read-only assessment.
+- The Entra roles above must be assigned in the tenant being assessed. A separate privileged administrator may be needed to assign the role; that administrator is not the account that runs the script.
+- **Security Reader alone is not enough** for all Exchange Online cmdlets. It must be combined with the Exchange Online view-only role group(s) shown above.
+- If a tenant uses custom Exchange RBAC role groups, verify each cmdlet against the tenant's assignments. The assessment calls `Get-OrganizationConfig`, `Get-AcceptedDomain`, `Get-DkimSigningConfig`, hosted spam/content/anti-phishing/anti-malware and Defender policy cmdlets, transport-rule and connector cmdlets, authentication and quarantine/allow-block-list cmdlets, `Get-AdminAuditLogConfig`, and optionally `Get-CASMailbox`.
+- Defender for Office 365 results can be reported as **NOT LICENSED** when the tenant does not have the relevant Defender capability. Licensing is separate from the Entra role.
+- MFA, Conditional Access, device authentication, and tenant policies still apply. Use `-UseDeviceAuthentication` for a device-code sign-in where appropriate.
+- If a permission is missing, the script continues collecting the other areas where possible and records the unavailable collection in the report. Use `-InternalOnly` when a complete internal audit is required.
+
+Microsoft references: [Microsoft Entra built-in roles](https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/permissions-reference),
+[Exchange Online permissions](https://learn.microsoft.com/en-us/exchange/permissions-exo/permissions-exo), and
+[finding permissions for Exchange cmdlets](https://learn.microsoft.com/en-us/powershell/exchange/find-exchange-cmdlet-permissions?view=exchange-ps).
 
 ## Quick start
 
