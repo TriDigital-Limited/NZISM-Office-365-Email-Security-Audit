@@ -112,7 +112,7 @@ If the internal sign-in fails (for example, the module is missing) and domains w
   - probes the built-in selector list and follows CNAME chains
   - parses the DER public key to get the exact size: RSA 1024, 2048 and so on, or Ed25519
   - flags revoked keys, and CNAMEs whose target has no key
-  - checks RSA key length against NZISM v4.0 17.2.12.C.06: below 2048 is a WARN; 2048 or more is a PASS, and the evidence notes that 3072 is recommended. Ed25519 keys are checked against 17.2.12.C.05
+  - checks RSA key length against NZISM v4.0 17.2.12.C.06: below 2048 is a WARN; 2048 or more is a PASS, and the evidence notes that 3072 is recommended but that Microsoft 365 does not currently support 3072-bit DKIM keys (2048 is its maximum). Ed25519 keys are checked against 17.2.12.C.05
 - MTA-STS: the TXT record, then the policy fetched with **redirects disabled**. A 301 or 302 is a FAIL, because RFC 8461 section 3.3 forbids following redirects. Mode, mx patterns (checked against the real MX hosts) and max_age are also checked.
 - TLS-RPT, BIMI, CAA, and DANE/TLSA on the primary MX.
 - Live SMTP STARTTLS on the primary MX: banner, EHLO, STARTTLS, then the TLS version, cipher, and the certificate (including its public key type and size). It times out after 4 seconds.
@@ -150,7 +150,7 @@ If the internal sign-in fails (for example, the module is missing) and domains w
 5. Part 1: external results for each domain (published records, SPF lookup tree, findings)
 6. Part 2: internal results for all 12 areas, the cross-correlation findings and data collection status
 7. Part 3: the NZISM v4.0 compliance matrix (chapter 15.2 and the verified chapter 17 controls) (External / Internal / Overall verdict for each control)
-8. Part 4: the remediation roadmap. Quick wins / Critical, Short-term and Medium-term, with DNS records you can copy and PowerShell or portal guidance
+8. Part 4: the remediation roadmap. Quick wins / Critical, Short-term and Medium-term, with DNS records you can copy and PowerShell or portal guidance. Each item shows what needs fixing, where to fix it (Defender portal, Exchange admin center, Purview, or your DNS host) and what to do. Every FAIL or WARN finding in Parts 1 and 2 links to its roadmap item (R#), and each roadmap item links back to its findings
 9. Limits and sources
 
 ## PDF rendering
@@ -192,7 +192,7 @@ If none works, the HTML is still saved and the script tells you how to print it 
 | 17.4.12.C.04 | SHOULD | Use Perfect Forward Secrecy when possible | STARTTLS probe (TLS 1.2 cipher) |
 | 17.4.12.C.05 | MAY | TLS 1.2 allowed only to the end of 2031 | STARTTLS probe |
 
-- **Threshold change:** the minimum RSA size stays at 2048 bits, because v4.0 still lists 2048 as acceptable. What changed is that 3072 is now named as the recommended size. The "DKIM key length" best-practice label was replaced by 17.2.12.C.06.
+- **Threshold change:** the minimum RSA size stays at 2048 bits, because v4.0 still lists 2048 as acceptable. What changed is that 3072 is now named as the recommended size. Microsoft 365 DKIM does not currently support 3072-bit keys, so 2048 is the most a Microsoft 365 tenant can publish and is reported as a PASS. The "DKIM key length" best-practice label was replaced by 17.2.12.C.06.
 - **Post-quantum:** v4.0 approves ML-KEM, ML-DSA, SLH-DSA, LMS and XMSS, and lists classical algorithms that are not quantum safe as disallowed after 2035. The report mentions this only as planning guidance, in the DKIM and certificate evidence and in "Limits of this assessment". No pass/fail result depends on it.
 - **Chapter 15.2:** the chapter 15.2 control IDs are unchanged from the previous version of this tool. The v4.0 text of chapter 15.2 was not re-verified line by line, and the report says so in Part 3.
 - Section 17.9 (Key Management) is about key management plans, cryptoperiods and audits of cryptographic material. None of its controls can be checked from DNS or Exchange Online configuration, so none are cited.

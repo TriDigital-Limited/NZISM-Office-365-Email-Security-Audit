@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Unified, read-only email security assessment: external DNS / transport checks plus an
     internal Microsoft 365 (Exchange Online / Defender for Office 365) audit, mapped to
@@ -919,7 +919,11 @@ function Invoke-ExternalDomainScan {
     if ($x.NullMx) {
         Add-ExtFinding $d 'MX' 'MX records' 'PASS' 'Non-sending domain lockdown' 'Best Practice' ('Null MX published (RFC 7505): ' + $mxEv)
     } elseif ($receives) {
-        Add-ExtFinding $d 'MX' 'MX records and mail provider' 'INFO' '15.2.46.C.02' 'SHOULD' ('MX: {0}. Provider: {1}' -f $mxEv, $x.Provider)
+        if ($providers.Count -eq 1 -and $providers[0] -ne 'Other / self-hosted') {
+            Add-ExtFinding $d 'MX' 'Inbound mail via centralised gateway' 'PASS' '15.2.46.C.02' 'SHOULD' ('MX: {0}. Single recognised mail gateway/provider: {1}' -f $mxEv, $x.Provider)
+        } else {
+            Add-ExtFinding $d 'MX' 'MX records and mail provider' 'INFO' '15.2.46.C.02' 'SHOULD' ('MX: {0}. Provider: {1}' -f $mxEv, $x.Provider)
+        }
         if ($providers.Count -gt 1) {
             Add-ExtFinding $d 'MX' 'Backup MX held to the same standard' 'WARN' '15.2.46.C.03' 'SHOULD' ('MX hosts span different providers: ' + $x.Provider) 'Confirm every secondary MX enforces the same filtering, TLS and DMARC handling as the primary, or remove it. Attackers target weaker backup MX hosts to bypass filtering.'
         } else {
@@ -1032,7 +1036,7 @@ function Invoke-ExternalDomainScan {
     }
     foreach ($k in $dkimFound) {
         if ($k.KeyType -eq 'RSA' -and $k.Bits -gt 0 -and $k.Bits -lt 2048) {
-            Add-ExtFinding $d 'DKIM' ('DKIM RSA key length 2048-bit minimum ({0})' -f $k.Selector) 'WARN' '17.2.12.C.06' 'SHOULD' ('{0}: RSA {1}-bit. NZISM v4.0 lists RSA 2048, 3072 or 4096 as acceptable; 3072 is recommended.' -f $k.Selector, $k.Bits) 'Replace this selector with an RSA key of at least 2048 bits (3072 recommended where the signing service supports it). In Microsoft 365: Rotate-DkimSigningConfig -KeySize 2048 -Identity <domain> (rotates the inactive selector; run again after the rotation completes for the other selector).' '' 'Medium'
+            Add-ExtFinding $d 'DKIM' ('DKIM RSA key length 2048-bit minimum ({0})' -f $k.Selector) 'WARN' '17.2.12.C.06' 'SHOULD' ('{0}: RSA {1}-bit. NZISM v4.0 lists RSA 2048, 3072 or 4096 as acceptable; 3072 is recommended.' -f $k.Selector, $k.Bits) 'Replace this selector with an RSA key of at least 2048 bits. 3072 is NZISM-recommended, but Microsoft 365 does not currently support 3072-bit DKIM keys (only 1024 and 2048), so 2048 is the maximum available there. In Microsoft 365: Rotate-DkimSigningConfig -KeySize 2048 -Identity <domain> (rotates the inactive selector; run again after the rotation completes for the other selector).' '' 'Medium'
         } elseif ($k.KeyType -eq 'RSA' -and $k.Bits -ge 2048 -and $k.Bits -lt 3072) {
             Add-ExtFinding $d 'DKIM' ('DKIM RSA key length ({0})' -f $k.Selector) 'PASS' '17.2.12.C.06' 'SHOULD' ('{0}: RSA {1}-bit (acceptable in NZISM v4.0; 3072 recommended). Classical RSA is not quantum safe and is listed as disallowed after 2035 (planning note; DKIM has no standardised post-quantum replacement yet).' -f $k.Selector, $k.Bits)
         } elseif ($k.KeyType -eq 'RSA' -and $k.Bits -ge 3072) {
@@ -1408,9 +1412,9 @@ if (Test-Collected 'Get-DkimSigningConfig') {
         }
         if ($small.Count -gt 0) {
             Add-Finding -Area $A -Check 'DKIM RSA key length 2048-bit minimum' -Object $dn -Status WARN -Level SHOULD -Control '17.2.12.C.06' -Evidence $ev -ExternalRef 'V8' `
-                -Remediation ('Upgrade DKIM keys (' + ($small -join ' and ') + ' below 2048-bit) by rotating the DKIM signing configuration (Defender portal DKIM page, or Rotate-DkimSigningConfig -KeySize 2048). NZISM v4.0 lists RSA 2048, 3072 or 4096 as acceptable, with 3072 recommended. Confirm the published selector records show the new key afterwards.')
+                -Remediation ('Upgrade DKIM keys (' + ($small -join ' and ') + ' below 2048-bit) by rotating the DKIM signing configuration (Defender portal DKIM page, or Rotate-DkimSigningConfig -KeySize 2048). NZISM v4.0 recommends 3072, but Microsoft 365 does not currently support 3072-bit DKIM keys, so 2048 is the maximum available. Confirm the published selector records show the new key afterwards.')
         } elseif ($s1 -or $s2) {
-            Add-Finding -Area $A -Check 'DKIM RSA key length 2048-bit minimum' -Object $dn -Status PASS -Level SHOULD -Control '17.2.12.C.06' -Evidence ($ev + '; NZISM v4.0: RSA 2048 acceptable, 3072 recommended') -ExternalRef 'V8'
+            Add-Finding -Area $A -Check 'DKIM RSA key length 2048-bit minimum' -Object $dn -Status PASS -Level SHOULD -Control '17.2.12.C.06' -Evidence ($ev + '; NZISM v4.0: RSA 2048 acceptable; 3072 recommended but not currently supported by Microsoft 365 (2048 is its maximum)') -ExternalRef 'V8'
         }
         if ($sel1) {
             Add-Finding -Area $A -Check 'DKIM selectors' -Object $dn -Status INFO -Level 'Best Practice' -ExternalRef 'V8' `
@@ -2381,6 +2385,57 @@ function Get-Verdict {
         default { if ($Scope -eq 'External') { return @('Not verifiable externally', 'INFO') } else { return @('Informational', 'INFO') } }
     }
 }
+function Get-FixLocation {
+    # Where to make the change, assuming Microsoft 365. Matched on check name first, then area.
+    param([string]$Source, [string]$Area, [string]$Check)
+    $dns = 'Your public DNS host (where the domain''s records are managed). Microsoft 365 admin center (admin.microsoft.com) > Settings > Domains > select the domain > DNS records lists the values Microsoft expects.'
+    $def = 'Microsoft Defender portal (security.microsoft.com) > Email & collaboration > Policies & rules > Threat policies'
+    $eac = 'Exchange admin center (admin.exchange.microsoft.com)'
+    $rules = @(
+        @('Allow.*(list|domain)|allow-listed', ($def + ' > Anti-spam > Inbound policy > Allowed and blocked senders and domains. Remove entries that are not needed, especially your own domains.')),
+        @('connector', ($eac + ' > Mail flow > Connectors. Open the connector and edit its sender restriction, TLS and enabled settings.')),
+        @('DKIM key size|DKIM enabled in tenant', ('Defender portal > Email & collaboration > Policies & rules > Threat policies > Email authentication settings > DKIM, plus the CNAME records at your DNS host.')),
+        @('Direct Send', ('Exchange Online PowerShell: Set-OrganizationConfig -RejectDirectSend $true. There is no portal switch for this setting at present. Check Exchange admin center > Mail flow > Connectors first so legitimate devices are not blocked.')),
+        @('POP|IMAP|ActiveSync|SMTP AUTH exceptions|Per-mailbox', ($eac + ' > Recipients > Mailboxes > select the mailbox > Manage email apps settings. For bulk changes use Set-CASMailbox.')),
+        @('SMTP AUTH disabled', ('Microsoft 365 admin center > Settings > Org settings > Services > Modern authentication (SMTP AUTH is shown on the Mail flow tab of the same page). Or: Set-TransportConfig -SmtpClientAuthenticationDisabled $true.')),
+        @('Modern authentication', 'Microsoft 365 admin center > Settings > Org settings > Services > Modern authentication. Or: Set-OrganizationConfig -OAuth2ClientProfileEnabled $true.'),
+        @('authentication polic', 'Microsoft 365 admin center > Settings > Org settings > Services > Modern authentication (legacy authentication policies are retired; remove any policy that allows Basic authentication).'),
+        @('Remote domain|auto-?forward|automatic replies', ('Auto-forwarding: ' + $def + ' > Anti-spam > Outbound policy. Remote domains: ' + $eac + ' > Mail flow > Remote domains.')),
+        @('External sender tagging', 'Exchange Online PowerShell: Set-ExternalInOutlook -Enabled $true. There is no portal switch at present.'),
+        @('Quarantine', ($def + ' > Quarantine policies (global settings: Quarantine policies > Global settings).')),
+        @('Transport rule', ($eac + ' > Mail flow > Rules. Review the rule and narrow or remove the risky condition or action.'))
+    )
+    foreach ($r in $rules) { if ($Check -match $r[0]) { return $r[1] } }
+    $areaMap = @(
+        @('^Registration$', 'Your domain registrar and DNS host. Not configured in Microsoft 365.'),
+        @('^DNSSEC$', 'Your DNS host (enable signing) and your domain registrar (publish the DS record). Not configurable in Microsoft 365. Once the domain is signed, Exchange Online inbound DANE can be used with the mx.microsoft MX endpoint.'),
+        @('^MX$', ($dns + ' Change the MX records.')),
+        @('^SPF$', ($dns + ' Edit the TXT record that starts v=spf1. The Microsoft include is spf.protection.outlook.com.')),
+        @('^DMARC$', ($dns + ' Edit the TXT record at _dmarc.<domain>. For inbound DMARC handling, see Defender portal > Threat policies > Anti-phishing > Honor DMARC record policy.')),
+        @('^DKIM$', ('Defender portal > Email & collaboration > Policies & rules > Threat policies > Email authentication settings > DKIM (turn signing on and rotate keys), plus the selector1/selector2 CNAME records at your DNS host.')),
+        @('^MTA-STS$', 'Two places: a TXT record at _mta-sts.<domain> at your DNS host, and the policy file at https://mta-sts.<domain>/.well-known/mta-sts.txt on a web host you control (for example Azure Static Web Apps or Azure Front Door). Exchange Online does not host the policy for you.'),
+        @('^TLS-RPT$', 'Your DNS host: TXT record at _smtp._tls.<domain>.'),
+        @('^CAA$', 'Your DNS host: CAA records at the domain apex.'),
+        @('^BIMI$', 'Your DNS host: TXT record at default._bimi.<domain>. Requires DMARC at quarantine or reject.'),
+        @('^DANE$', 'Your DNS host (TLSA record, DNSSEC required). For Exchange Online use the mx.microsoft MX endpoint, which publishes DANE for you; for third-party gateways, ask the vendor.'),
+        @('^STARTTLS$', 'The inbound mail gateway. Exchange Online manages TLS itself; for a third-party gateway (Mimecast, Proofpoint and similar) use the vendor admin console.'),
+        @('^Lockdown$', ($dns + ' Publish SPF -all, DMARC p=reject and a null MX for domains that send no mail.')),
+        @('^Tenant', 'Microsoft 365 admin center > Settings > Domains.'),
+        @('^DKIM signing', 'Defender portal > Email & collaboration > Policies & rules > Threat policies > Email authentication settings > DKIM.'),
+        @('^Outbound spam', ($def + ' > Anti-spam > Outbound policy.')),
+        @('^Inbound anti-spam', ($def + ' > Anti-spam > Inbound policy.')),
+        @('^Anti-phishing', ($def + ' > Anti-phishing.')),
+        @('^Anti-malware', ($def + ' > Anti-malware.')),
+        @('^Defender for Office', ($def + ' > Safe Attachments / Safe Links. Both need a Defender for Office 365 licence.')),
+        @('^Transport rules', ($eac + ' > Mail flow > Rules.')),
+        @('^Connectors', ($eac + ' > Mail flow > Connectors.')),
+        @('^Audit logging', 'Microsoft Purview portal (purview.microsoft.com) > Audit (turn on auditing). Mailbox auditing: Exchange Online PowerShell Set-OrganizationConfig -AuditDisabled $false.'),
+        @('^Cross-correlation', ($dns + ' and the Defender portal. See the remediation text for which applies.'))
+    )
+    foreach ($r in $areaMap) { if ($Area -match $r[0]) { return $r[1] } }
+    return ''
+}
+
 function Format-Ids {
     param($Rel, [int]$Max = 10)
     $ids = @(@($Rel) | ForEach-Object { $_.Id })
@@ -2419,11 +2474,14 @@ foreach ($k in $groups.Keys) {
     $rems = @($items | ForEach-Object { $_.Remediation } | Where-Object { $_ } | Select-Object -Unique)
     $Roadmap += [pscustomobject][ordered]@{
         Ids = (Format-Ids $items 8); Source = $f0.Source; Priority = $f0.Priority; Level = $f0.Level; Control = $f0.Control; Status = $f0.Status
-        Check = $f0.Check; Objects = ($objs -join ', '); Remediation = ($rems -join ' '); Fix = ($fixes -join "`n`n")
+        Check = $f0.Check; Area = $f0.Area; IdList = @($items | ForEach-Object { $_.Id }); Where = (Get-FixLocation $f0.Source $f0.Area $f0.Check); Issues = @($items | ForEach-Object { $o = ''; if ($_.Object) { $o = $_.Object + ': ' }; $e = [string]$_.Evidence; if ($e.Length -gt 240) { $e = $e.Substring(0,237) + '...' }; $o + $e }); Objects = ($objs -join ', '); Remediation = ($rems -join ' '); Fix = ($fixes -join "`n`n")
         Sort = ('{0}{1}{2}' -f $prioRank[$f0.Priority], $levelRank[$f0.Level], $(if ($f0.Status -eq 'FAIL') { 0 } else { 1 }))
     }
 }
 $Roadmap = @($Roadmap | Sort-Object Sort, Source, Check)
+$RoadmapRef = @{}
+$rmi = 0
+foreach ($r in $Roadmap) { $rmi++; $r | Add-Member -NotePropertyName No -NotePropertyValue $rmi; foreach ($i in $r.IdList) { $RoadmapRef[$i] = $rmi } }
 
 # ---------------------------------------------------------------------------
 # Output files: CSV and JSON
@@ -2546,9 +2604,11 @@ function Write-FindingTable {
     if ($ShowObject) { AddLine '<table><colgroup><col style="width:7%"><col style="width:21%"><col style="width:15%"><col style="width:10%"><col style="width:13%"><col style="width:34%"></colgroup><thead><tr><th>ID</th><th>Check</th><th>Object</th><th>Status</th><th>Control</th><th>Evidence</th></tr></thead><tbody>' }
     else { AddLine '<table><colgroup><col style="width:7%"><col style="width:24%"><col style="width:10%"><col style="width:15%"><col style="width:44%"></colgroup><thead><tr><th>ID</th><th>Check</th><th>Status</th><th>Control</th><th>Evidence</th></tr></thead><tbody>' }
     foreach ($f in $items) {
+        $idCell = '<span id="f-' + (HtmlEnc $f.Id) + '">' + (HtmlEnc $f.Id) + '</span>'
+        if ($RoadmapRef.ContainsKey($f.Id)) { $idCell += ('<br><a class="small" href="#R{0}">Fix: R{0}</a>' -f $RoadmapRef[$f.Id]) }
         $ctl = (HtmlEnc $f.Control); if ($f.Level) { $ctl += ('<br><span class="small">' + (HtmlEnc $f.Level) + '</span>') }
-        if ($ShowObject) { AddLine ('<tr><td>{0}</td><td>{1}</td><td>{2}</td><td>{3}</td><td>{4}</td><td>{5}</td></tr>' -f (HtmlEnc $f.Id), (HtmlEnc $f.Check), (HtmlEnc $f.Object), (Get-StatusSpan $f.Status), $ctl, (HtmlEnc $f.Evidence)) }
-        else { AddLine ('<tr><td>{0}</td><td>{1}</td><td>{2}</td><td>{3}</td><td>{4}</td></tr>' -f (HtmlEnc $f.Id), (HtmlEnc $f.Check), (Get-StatusSpan $f.Status), $ctl, (HtmlEnc $f.Evidence)) }
+        if ($ShowObject) { AddLine ('<tr><td>{0}</td><td>{1}</td><td>{2}</td><td>{3}</td><td>{4}</td><td>{5}</td></tr>' -f $idCell, (HtmlEnc $f.Check), (HtmlEnc $f.Object), (Get-StatusSpan $f.Status), $ctl, (HtmlEnc $f.Evidence)) }
+        else { AddLine ('<tr><td>{0}</td><td>{1}</td><td>{2}</td><td>{3}</td><td>{4}</td></tr>' -f $idCell, (HtmlEnc $f.Check), (Get-StatusSpan $f.Status), $ctl, (HtmlEnc $f.Evidence)) }
     }
     AddLine '</tbody></table>'
 }
@@ -2807,11 +2867,17 @@ foreach ($ph in $phases) {
     AddLine ('<h2>{0} <span class="small">({1} item(s))</span></h2>' -f (HtmlEnc $ph.Title), $items.Count)
     if ($items.Count -eq 0) { AddLine '<p class="small">Nothing in this phase.</p>'; continue }
     foreach ($r in $items) {
-        $rn++
-        AddLine '<div class="rm">'
+        $rn = $r.No
+        AddLine ('<div class="rm" id="R{0}">' -f $rn)
         AddLine ('<h3>R{0}. {1} <span class="st {2}">({3})</span></h3>' -f $rn, (HtmlEnc $r.Check), (Get-StatusClass $r.Status), (HtmlEnc ($r.Priority + ', ' + $r.Status)))
-        AddLine ('<p class="small"><b>Applies to:</b> {0} &middot; <b>Scope:</b> {1} &middot; <b>Control:</b> {2} ({3}) &middot; <b>Findings:</b> {4}</p>' -f (HtmlEnc $(if ($r.Objects) { $r.Objects } else { 'Tenant' })), (HtmlEnc $r.Source), (HtmlEnc $r.Control), (HtmlEnc $r.Level), (HtmlEnc $r.Ids))
-        if ($r.Remediation) { AddLine ('<p>' + (HtmlEnc $r.Remediation) + '</p>') }
+        AddLine ('<p class="small"><b>Applies to:</b> {0} &middot; <b>Scope:</b> {1} &middot; <b>Control:</b> {2} ({3}) &middot; <b>Findings:</b> {4}</p>' -f (HtmlEnc $(if ($r.Objects) { $r.Objects } else { 'Tenant' })), (HtmlEnc $r.Source), (HtmlEnc $r.Control), (HtmlEnc $r.Level), ((@($r.IdList | ForEach-Object { '<a href="#f-' + $_ + '">' + $_ + '</a>' }) -join ', ')))
+        if (@($r.Issues).Count -gt 0) {
+            $shown = @($r.Issues | Select-Object -First 6)
+            $more = ''; if (@($r.Issues).Count -gt 6) { $more = (' (+{0} more, see the findings above)' -f (@($r.Issues).Count - 6)) }
+            AddLine ('<p><b>What needs fixing:</b></p><ul class="small">' + (($shown | ForEach-Object { '<li>' + (HtmlEnc $_) + '</li>' }) -join '') + '</ul>' + $more)
+        }
+        if ($r.Where) { AddLine ('<p><b>Where to fix it:</b> ' + (HtmlEnc $r.Where) + '</p>') }
+        if ($r.Remediation) { AddLine ('<p><b>What to do:</b> ' + (HtmlEnc $r.Remediation) + '</p>') }
         if ($r.Fix) { AddLine ('<pre>' + (HtmlEnc $r.Fix) + '</pre>') }
         AddLine '</div>'
     }
@@ -2824,7 +2890,7 @@ AddLine '<li>External checks see only what is published in public DNS and on the
 AddLine '<li>The STARTTLS probe needs outbound TCP 25. Many corporate, cloud and ISP networks block or intercept it; such results are reported as INFO rather than as failures.</li>'
 AddLine '<li>Internal checks reflect configuration at the time of the run and the permissions of the account used. Features shown as NOT LICENSED may be licensed but not visible to that account.</li>'
 AddLine '<li>Process controls (who reviews DMARC and TLS reports, sender inventory ownership, governance alignment to NZISM / Secure Government Email) cannot be verified from configuration and should be confirmed with the organisation.</li>'
-AddLine '<li>Post-quantum planning (NZISM v4.0 chapter 17): RSA, ECDSA, EdDSA and other classical asymmetric algorithms are still approved, but v4.0 lists algorithms that are not quantum safe as disallowed after 2035, and TLS 1.2 may be used only to the end of 2031. DKIM (RFC 6376/8463) and SMTP TLS certificates currently rely on these classical algorithms, and no post-quantum DKIM signature standard is deployed. Treat 2048-bit RSA DKIM keys as acceptable now, prefer 3072-bit where supported, and track provider post-quantum roadmaps (ML-DSA, ML-KEM).</li>'
+AddLine '<li>Post-quantum planning (NZISM v4.0 chapter 17): RSA, ECDSA, EdDSA and other classical asymmetric algorithms are still approved, but v4.0 lists algorithms that are not quantum safe as disallowed after 2035, and TLS 1.2 may be used only to the end of 2031. DKIM (RFC 6376/8463) and SMTP TLS certificates currently rely on these classical algorithms, and no post-quantum DKIM signature standard is deployed. Treat 2048-bit RSA DKIM keys as acceptable now, prefer 3072-bit where supported (Microsoft 365 DKIM does not currently support 3072-bit keys; 2048-bit is its maximum), and track provider post-quantum roadmaps (ML-DSA, ML-KEM).</li>'
 AddLine '</ul></section>'
 AddLine '<section id="s9"><h1>Sources</h1><ul class="sources">'
 foreach ($s in @(
