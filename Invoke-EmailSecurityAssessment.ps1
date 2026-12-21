@@ -48,7 +48,7 @@
     default accepted domain, or the first domain.
 
 .PARAMETER OutputDir
-    Output folder. Default: .\Email-Security-Assessment_<timestamp>
+    Output folder. Default: .\Email-Security-Assessment_<primary-domain>_<timestamp>
 
 .PARAMETER ExternalOnly
     Run only the external DNS / MTA-STS / STARTTLS checks. No Microsoft 365 sign-in.
@@ -144,7 +144,7 @@ $IsWin = ($env:OS -eq 'Windows_NT')
 if ($ExternalOnly -and $InternalOnly) { throw 'Use either -ExternalOnly or -InternalOnly, not both.' }
 $RunExternal = -not $InternalOnly
 $RunInternal = -not $ExternalOnly
-if (-not $OutputDir) { $OutputDir = Join-Path (Get-Location).Path ('Email-Security-Assessment_' + $RunStamp) }
+$OutputDirDefault = -not $OutputDir
 
 function ConvertTo-DomainList {
     param([string[]]$Items)
@@ -1223,6 +1223,25 @@ $AcceptedNames = @()
 $dkimByDomain = @{}
 $AntiPhish = @(); $ContentFlt = @(); $InConn = @()
 $rawExport = [ordered]@{}
+
+# Stop early if a domain given with -Domains does not exist, so a typo does not produce a report
+# for nothing (or trigger a Microsoft 365 sign-in first). DNS lookup failures are not treated as missing.
+if ($RunExternal -and @($Domains).Count -gt 0) {
+    $missing = @()
+    foreach ($dn in @($Domains)) {
+        $dnChk = ([string]$dn).Trim()
+        if ($dnChk -notmatch '^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$') { $missing += ('{0} (not a valid domain name)' -f $dnChk); continue }
+        $s = Resolve-Doh $dnChk 'SOA'; $n = Resolve-Doh $dnChk 'NS'
+        if ($s.Status -eq 3 -or $n.Status -eq 3) { $missing += ('{0} (NXDOMAIN: not registered or not delegated)' -f $dnChk) }
+    }
+    if ($missing.Count -gt 0) {
+        Write-Host ''
+        Write-Host 'STOPPED: the following domain(s) do not exist in public DNS:' -ForegroundColor Red
+        foreach ($m in $missing) { Write-Host ('  - ' + $m) -ForegroundColor Red }
+        Write-Host 'Check the spelling (give the domain only, for example contoso.com, without https:// or www.) and run again.' -ForegroundColor Yellow
+        throw ('Domain not found: ' + (($missing | ForEach-Object { ($_ -split ' ')[0] }) -join ', '))
+    }
+}
 
 try {
 
@@ -2502,6 +2521,17 @@ foreach ($r in $Roadmap) { $rmi++; $r | Add-Member -NotePropertyName No -NotePro
 # ---------------------------------------------------------------------------
 # Output files: CSV and JSON
 # ---------------------------------------------------------------------------
+if ($OutputDirDefault) {
+    # Folder name includes the primary domain: the first -Domains value, else the tenant default accepted domain, else the first scanned domain.
+    $primaryDomain = ''
+    if (@($Domains).Count -gt 0) { $primaryDomain = [string]@($Domains)[0] }
+    elseif ($DefaultDomain) { $primaryDomain = $DefaultDomain }
+    elseif ($ScanDomains.Count -gt 0) { $primaryDomain = [string]$ScanDomains[0] }
+    $primaryDomain = ($primaryDomain.Trim().ToLowerInvariant() -replace '[^a-z0-9.-]', '_').Trim('.')
+    $dirName = 'Email-Security-Assessment_'
+    if ($primaryDomain) { $dirName += $primaryDomain + '_' }
+    $OutputDir = Join-Path (Get-Location).Path ($dirName + $RunStamp)
+}
 [void][System.IO.Directory]::CreateDirectory($OutputDir)
 $OutputDir = (Resolve-Path -LiteralPath $OutputDir).Path
 $htmlPath = Join-Path $OutputDir 'Email_Security_Assessment.html'

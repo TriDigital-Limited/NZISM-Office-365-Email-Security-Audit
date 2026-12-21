@@ -82,7 +82,7 @@ If the script is blocked on Windows, run `Unblock-File .\Invoke-EmailSecurityAss
 | `-Domains` | Domains to scan externally. If you leave it out, the tenant's accepted domains are used (onmicrosoft.com domains are skipped). |
 | `-AdditionalDomains` | Extra domains to scan alongside the discovered or named ones. |
 | `-TenantLabel` | Organisation name for the cover and page headers. Defaults to the tenant display name, then the default domain, then the first domain. |
-| `-OutputDir` | Output folder. Default: `.\Email-Security-Assessment_<timestamp>`. |
+| `-OutputDir` | Output folder. Default: `.\Email-Security-Assessment_<primary-domain>_<timestamp>`. |
 | `-ExternalOnly` / `-InternalOnly` | Run only one side. |
 | `-SkipStartTls` | Skip the TCP 25 STARTTLS probe. |
 | `-SkipPdf` | Write HTML, CSV and JSON, but no PDF. |
