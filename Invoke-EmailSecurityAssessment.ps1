@@ -111,7 +111,7 @@
     Least-privilege read-only roles for the internal audit: Global Reader, or Security
     Reader plus View-Only Organization Management / View-Only Recipients.
     Requires Windows PowerShell 5.1 or PowerShell 7+. Internal audit needs the
-    ExchangeOnlineManagement module.
+    ExchangeOnlineManagement module (the script offers to install it if missing).
 #>
 [CmdletBinding()]
 param(
@@ -1230,7 +1230,23 @@ if ($RunInternal) {
     try {
         if (-not $SkipConnect) {
             if (-not (Get-Module -ListAvailable -Name ExchangeOnlineManagement)) {
-                throw 'The ExchangeOnlineManagement module is not installed. Install it with: Install-Module ExchangeOnlineManagement -Scope CurrentUser (or run with -ExternalOnly).'
+                $manual = 'Install it with: Install-Module ExchangeOnlineManagement -Scope CurrentUser (or run with -ExternalOnly).'
+                Write-Host 'The ExchangeOnlineManagement module is required for the internal audit and is not installed.'
+                $answer = ''
+                if ([Environment]::UserInteractive) {
+                    try { $answer = Read-Host 'Download and install it from the PowerShell Gallery for the current user now? (Y/N)' } catch { $answer = '' }
+                }
+                if ($answer -notmatch '^(?i)y(es)?$') {
+                    throw ('The ExchangeOnlineManagement module is not installed and installation was not approved. ' + $manual)
+                }
+                try {
+                    Write-Host 'Installing ExchangeOnlineManagement (CurrentUser scope)...'
+                    if ($PSVersionTable.PSVersion.Major -lt 6) { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 }
+                    Install-Module -Name ExchangeOnlineManagement -Scope CurrentUser -Repository PSGallery -Force -AllowClobber -ErrorAction Stop
+                } catch {
+                    throw ('Installing ExchangeOnlineManagement failed: ' + $_.Exception.Message + '. ' + $manual)
+                }
+                if (-not (Get-Module -ListAvailable -Name ExchangeOnlineManagement)) { throw ('ExchangeOnlineManagement still not found after install. ' + $manual) }
             }
             Import-Module ExchangeOnlineManagement -ErrorAction Stop
             $connectArgs = @{ ShowBanner = $false }
